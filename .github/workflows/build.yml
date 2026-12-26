@@ -1,0 +1,27 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.7" }
+      - name: Download dictionaries (FrequencyWords, CC BY-SA 4.0)
+        run: |
+          mkdir -p app/src/main/assets
+          for l in ru en uk de es fr; do
+            if curl -fsSL "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/$l/${l}_50k.txt" -o /tmp/$l.txt; then
+              awk '{printf "%s %d\n", $1, 2+(50001-NR)/100}' /tmp/$l.txt > app/src/main/assets/${l}_full.txt
+            else
+              echo "::warning::no dictionary for $l"
+            fi
+          done
+          test -s app/src/main/assets/ru_full.txt
+      - run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LensKeys-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
