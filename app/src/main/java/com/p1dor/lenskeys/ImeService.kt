@@ -5,9 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
@@ -84,16 +82,8 @@ class ImeService : InputMethodService(), KeyHost, Voice.Callback {
         if (prefs.int("forget", 0) != forgetSeen) { forgetSeen = prefs.int("forget", 0); engine.forget() }
         val langs = prefs.langs
         io.execute { langs.forEach(engine::load) }
-        applyBlur()
         captureClip()
         autoCaps(); refresh()
-    }
-
-    private fun applyBlur() {
-        if (Build.VERSION.SDK_INT < 31) return
-        val w = window?.window ?: return
-        w.setBackgroundDrawable(ColorDrawable(0))
-        w.setBackgroundBlurRadius(if (prefs.bool("blur", true)) 80 else 0)
     }
 
     override fun onFinishInputView(finishing: Boolean) {

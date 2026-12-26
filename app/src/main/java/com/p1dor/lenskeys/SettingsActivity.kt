@@ -6,11 +6,13 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
@@ -30,7 +32,7 @@ class SettingsActivity : Activity() {
         importLang = state?.getString("lang") ?: "ru"
         preview = KeyboardView(this, prefs, object : KeyHost {})
         box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(24), dp(16), dp(24)) }
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(11, 13, 24)) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
         root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(preview, LinearLayout.LayoutParams(-1, -2))
         setContentView(root)
@@ -44,63 +46,75 @@ class SettingsActivity : Activity() {
     }
 
     private fun card(title: String): LinearLayout {
+        box.addView(TextView(this).apply {
+            text = title; textSize = 13f; setTextColor(0xFF8E8E93.toInt()); setPadding(dp(16), dp(14), 0, dp(6))
+        })
         val c = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(24).toFloat(); setColor(0x14FFFFFF); setStroke(dp(1), 0x30FFFFFF)
-            }
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(26).toFloat(); setColor(0xFF1C1C1E.toInt()) }
         }
-        c.addView(TextView(this).apply { text = title; textSize = 18f; setTextColor(prefs.accent) })
-        box.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        box.addView(c, LinearLayout.LayoutParams(-1, -2))
         return c
     }
 
+    private fun pill(color: Int) = GradientDrawable().apply { cornerRadius = dp(22).toFloat(); setColor(color) }
+
     private fun LinearLayout.button(title: String, action: () -> Unit) =
-        addView(Button(context).apply { text = title; isAllCaps = false; setOnClickListener { action() } })
-
-    private fun LinearLayout.toggle(title: String, key: String, def: Boolean) =
-        addView(Switch(context).apply {
-            text = title; isChecked = prefs.bool(key, def); setPadding(0, dp(8), 0, dp(8))
-            setOnCheckedChangeListener { _, v -> prefs.put(key, v); preview.reload() }
+        addView(TextView(context).apply {
+            text = title; textSize = 16f; setTextColor(prefs.accent); gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(46); setOnClickListener { action() }
         })
 
-    private fun LinearLayout.slider(title: String, key: String, def: Int, min: Int, max: Int) {
-        val label = TextView(context).apply { text = "$title: ${prefs.int(key, def)}" }
-        addView(label)
-        addView(SeekBar(context).apply {
-            this.max = max - min
-            progress = prefs.int(key, def) - min
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
-                    if (!user) return
-                    prefs.put(key, p + min); label.text = "$title: ${p + min}"; preview.reload()
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-        })
+    private fun LinearLayout.toggle(title: String, key: String, def: Boolean) {
+        val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(52) }
+        row.addView(TextView(context).apply { text = title; textSize = 16f; setTextColor(Color.WHITE) },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(GlassSwitch(context, prefs.bool(key, def), prefs.accent) { prefs.put(key, it); preview.reload() })
+        addView(row)
     }
 
-    private fun LinearLayout.choice(title: String, key: String, names: List<String>) {
-        lateinit var b: Button
-        b = Button(context).apply { isAllCaps = false; text = "$title: ${names[prefs.int(key, 0)]}" }
-        b.setOnClickListener {
-            AlertDialog.Builder(context).setTitle(title).setItems(names.toTypedArray()) { _, i ->
-                prefs.put(key, i); b.text = "$title: ${names[i]}"; preview.reload()
-            }.show()
+    private fun LinearLayout.slider(title: String, key: String, def: Int, min: Int, max: Int) {
+        val label = TextView(context).apply {
+            text = "$title  ${prefs.int(key, def)}"; textSize = 14f; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, 0)
         }
-        addView(b)
+        addView(label)
+        addView(GlassSlider(context, min, max, prefs.int(key, def).coerceIn(min, max), prefs.accent) {
+            prefs.put(key, it); label.text = "$title  $it"; preview.reload()
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    /** ряд «таблеток» вместо диалога */
+    private fun LinearLayout.choice(title: String, key: String, names: List<String>) {
+        addView(TextView(context).apply { text = title; textSize = 14f; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, dp(8)) })
+        val row = LinearLayout(context)
+        fun paint() {
+            for (i in 0 until row.childCount) {
+                val on = i == prefs.int(key, 0)
+                row.getChildAt(i).background = pill(if (on) prefs.accent else 0xFF2C2C2E.toInt())
+            }
+        }
+        names.forEachIndexed { i, name ->
+            row.addView(TextView(context).apply {
+                text = name; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                setOnClickListener {
+                    prefs.put(key, i)
+                    if (key == "accent") build() else paint()
+                    preview.reload()
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        }
+        paint()
+        addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(row) })
     }
 
     private fun LinearLayout.field(hint: String, key: String, secret: Boolean = false) =
         addView(EditText(context).apply {
             this.hint = hint; setText(prefs.str(key, "")); setSingleLine()
+            setTextColor(Color.WHITE); setHintTextColor(0xFF8E8E93.toInt())
             if (secret) inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setOnFocusChangeListener { _, focus ->
-                preview.visibility = if (focus) View.GONE else View.VISIBLE
-                if (!focus) prefs.put(key, text.toString().trim())
-            }
+            setOnFocusChangeListener { _, focus -> preview.visibility = if (focus) View.GONE else View.VISIBLE }
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun afterTextChanged(s: android.text.Editable) { prefs.put(key, s.toString().trim()) }
                 override fun beforeTextChanged(s: CharSequence, a: Int, b: Int, c: Int) {}
@@ -114,7 +128,7 @@ class SettingsActivity : Activity() {
 
     private fun build() {
         box.removeAllViews()
-        box.addView(TextView(this).apply { text = "LensKeys"; textSize = 30f; setPadding(0, 0, 0, dp(12)) })
+        box.addView(TextView(this).apply { text = "LensKeys"; textSize = 34f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(16), 0, 0) })
 
         card("Запуск").apply {
             button("1. Включить клавиатуру") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) }
@@ -123,23 +137,34 @@ class SettingsActivity : Activity() {
             }
             button("3. Разрешить микрофон") { askMic() }
             addView(EditText(context).apply {
-                hint = "Поле для проверки"
+                hint = "Поле для проверки"; setTextColor(Color.WHITE); setHintTextColor(0xFF8E8E93.toInt())
                 setOnFocusChangeListener { _, f -> preview.visibility = if (f) View.GONE else View.VISIBLE }
             })
         }
 
+        card("Liquid Glass").apply {
+            addView(TextView(context).apply { text = Glass.status; textSize = 12f; setTextColor(0xFF8E8E93.toInt()) })
+            slider("Преломление", "refr", 18, 0, 40)
+            slider("Толщина кромки", "bevel", 14, 4, 28)
+            slider("Дисперсия (радужный край)", "disp", 35, 0, 100)
+            slider("Матовость", "frost", 30, 0, 100)
+            slider("Белизна стекла", "tint", 18, 0, 60)
+            slider("Блики", "spec", 60, 0, 100)
+            toggle("Жидкая капля при нажатии", "popup", true)
+            slider("Размер капли", "lenssize", 100, 70, 140)
+            slider("Увеличение капли", "zoom", 135, 100, 180)
+        }
+
         card("Внешний вид").apply {
-            choice("Тема", "theme", THEMES.map { it.name })
+            choice("Подложка", "theme", STYLES.map { it.name })
+            button("Выбрать своё фото") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 3)
+            }
+            slider("Затемнение фото, %", "dim", 25, 0, 70)
             choice("Акцент", "accent", Prefs.ACCENTS.map { it.first })
-            slider("Непрозрачность фона, %", "opacity", 88, 40, 100)
-            slider("Плотность стекла", "glass", 30, 12, 90)
-            slider("Скругление", "radius", 13, 4, 26)
+            slider("Скругление", "radius", 14, 4, 30)
             slider("Высота клавиш", "height", 52, 40, 68)
             slider("Отступ снизу", "bottom", 6, 0, 48)
-            toggle("Системное размытие (Android 12+, если поддерживается)", "blur", true)
-            toggle("Живой фон", "animate", true)
-            toggle("Волны от касаний", "ripple", true)
-            toggle("Увеличение нажатой буквы", "popup", true)
         }
 
         card("Набор").apply {
@@ -161,7 +186,7 @@ class SettingsActivity : Activity() {
         card("Языки").apply {
             LAYOUTS.forEach { (code, layout) ->
                 addView(CheckBox(context).apply {
-                    text = layout.label; isChecked = code in prefs.langs
+                    text = layout.label; setTextColor(Color.WHITE); isChecked = code in prefs.langs
                     setOnClickListener {
                         val set = prefs.langs.toMutableList()
                         if (isChecked) set += code else set -= code
@@ -183,11 +208,11 @@ class SettingsActivity : Activity() {
         card("Голос").apply {
             toggle("Команды «запятая», «точка», «новая строка»", "voicecmd", true)
             toggle("Предпочитать офлайн-распознавание", "offline", false)
-            addView(TextView(context).apply { text = "«Удали последнее» — стирает прошлую фразу." })
+            addView(TextView(context).apply { text = "«Удали последнее» — стирает прошлую фразу."; setTextColor(0xFF8E8E93.toInt()) })
         }
 
         card("Сниппеты").apply {
-            prefs.snippets().forEach { (k, v) -> addView(TextView(context).apply { text = "$k → $v" }) }
+            prefs.snippets().forEach { (k, v) -> addView(TextView(context).apply { text = "$k → $v"; setTextColor(Color.WHITE) }) }
             button("Добавить") {
                 val a = EditText(context).apply { hint = "сокращение (одно слово)" }
                 val b = EditText(context).apply { hint = "полный текст" }
@@ -201,6 +226,7 @@ class SettingsActivity : Activity() {
 
         card("ИИ-улучшение (по желанию)").apply {
             addView(TextView(context).apply {
+                setTextColor(0xFF8E8E93.toInt())
                 text = "OpenAI-совместимый API. Текст отправляется только по нажатию «AI». Ключ хранится в приватных данных приложения без шифрования."
             })
             toggle("Включить кнопку AI", "ai", false)
@@ -221,7 +247,16 @@ class SettingsActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         val uri: Uri = data?.data ?: return
-        if (request != 2 || result != RESULT_OK) return
+        if (result != RESULT_OK) return
+        if (request == 3) {
+            runCatching {
+                contentResolver.openInputStream(uri)!!.use { input -> Backdrop.file(this).outputStream().use { input.copyTo(it) } }
+            }.onSuccess {
+                prefs.put("theme", STYLES.indexOfFirst { it.photo }); bump("bg"); build(); preview.reload()
+            }.onFailure { toast("Не удалось открыть фото") }
+            return
+        }
+        if (request != 2) return
         runCatching {
             contentResolver.openInputStream(uri)!!.use { input ->
                 File(filesDir, "import_$importLang.txt").outputStream().use { input.copyTo(it) }

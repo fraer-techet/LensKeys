@@ -1,18 +1,19 @@
 package com.p1dor.lenskeys
 
 import android.content.Context
-import android.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class Theme(val name: String, val bg: Int, val blobs: IntArray, val key: Int, val text: Int)
+class Style(val name: String, val light: Boolean, val top: Int, val bottom: Int, val line: Int, val orb: Int, val photo: Boolean = false)
 
-val THEMES = listOf(
-    Theme("Полночь", Color.rgb(14, 18, 36), intArrayOf(0xFF5B6CFF.toInt(), 0xFF00C2FF.toInt(), 0xFFB455FF.toInt()), Color.WHITE, Color.WHITE),
-    Theme("Аврора", Color.rgb(6, 30, 34), intArrayOf(0xFF00E6A8.toInt(), 0xFF2A7BFF.toInt(), 0xFF7CFFCB.toInt()), Color.WHITE, Color.WHITE),
-    Theme("Закат", Color.rgb(40, 14, 30), intArrayOf(0xFFFF5E8A.toInt(), 0xFFFFA24C.toInt(), 0xFF8E4BFF.toInt()), Color.WHITE, Color.WHITE),
-    Theme("Иней", Color.rgb(224, 231, 242), intArrayOf(0xFF9EC5FF.toInt(), 0xFFFFC4DD.toInt(), 0xFFB8F1E0.toInt()), Color.WHITE, Color.rgb(20, 24, 38)),
-    Theme("AMOLED", Color.BLACK, intArrayOf(0xFF1B2A55.toInt(), 0xFF101018.toInt(), 0xFF2B1245.toInt()), Color.WHITE, Color.WHITE),
+private fun c(v: Long) = v.toInt()
+
+val STYLES = listOf(
+    Style("Графит", false, c(0xFF23262E), c(0xFF0B0C10), c(0x30FFFFFF), c(0xFF3A6EA8)),
+    Style("Жемчуг", true, c(0xFFF4F5F8), c(0xFFC9CED9), c(0x99FFFFFF), c(0xFF9DB7E8)),
+    Style("Океан", false, c(0xFF0D3B66), c(0xFF061423), c(0x3864D8FF), c(0xFF0FA3B1)),
+    Style("Чёрный", false, c(0xFF050506), c(0xFF000000), c(0x26FFFFFF), c(0xFF202738)),
+    Style("Моё фото", false, c(0xFF23262E), c(0xFF0B0C10), c(0x30FFFFFF), c(0xFF3A6EA8), true),
 )
 
 class Prefs(c: Context) {
@@ -26,7 +27,7 @@ class Prefs(c: Context) {
         e.apply()
     }
 
-    val theme get() = THEMES[int("theme", 0).coerceIn(0, THEMES.size - 1)]
+    val style get() = STYLES[int("theme", 0).coerceIn(0, STYLES.size - 1)]
     val accent get() = ACCENTS[int("accent", 0).coerceIn(0, ACCENTS.size - 1)].second
     var langs: List<String>
         get() = str("langs", "ru,en").split(",").filter { it in LAYOUTS }.ifEmpty { listOf("ru") }

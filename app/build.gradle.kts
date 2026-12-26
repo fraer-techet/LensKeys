@@ -9,8 +9,8 @@ android {
         applicationId = "com.p1dor.lenskeys"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
     // Постоянный личный debug-ключ: обновления ставятся поверх без удаления
     signingConfigs {

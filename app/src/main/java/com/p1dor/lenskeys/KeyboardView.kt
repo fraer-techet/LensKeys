@@ -2,7 +2,9 @@ package com.p1dor.lenskeys
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.drawable.Drawable
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -39,7 +41,7 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
     private fun dp(v: Float) = v * d
 
     var panel = Panel.KEYS
-        set(v) { field = v; scroll = 0f; showTools = false; relayout() }
+        set(v) { field = v; scroll = 0f; showTools = false; lensAlpha = 0f; relayout() }
     var symbols = 0
         set(v) { field = v; relayout() }
     /** 0 — нет, 1 — одна буква, 2 — caps */
@@ -56,6 +58,7 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
     var voiceText = ""
         set(v) { field = v; invalidate() }
     var voiceLevel = 0f
+        set(v) { field = v; invalidate() }
     var listening = false
         set(v) { field = v; invalidate() }
 
@@ -68,7 +71,6 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
     private var lastShiftTap = 0L
     private val touches = LinkedHashMap<Int, Touch>()
     private val press = HashMap<String, Float>()
-    private val ripples = ArrayList<Triple<Float, Float, Long>>()
     private val trail = ArrayList<Triple<Float, Float, Long>>()
     private var altTouch: Touch? = null
     private var alts = listOf<String>()
@@ -77,17 +79,34 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
     private var lensStart = 0L
     private var lensKey: Key? = null
 
+    // жидкая капля
+    private var lx = 0f
+    private var ly = 0f
+    private var vx = 0f
+    private var vy = 0f
+    private var srcX = 0f
+    private var srcY = 0f
+    private var lensAlpha = 0f
+    private var lensSeen = 0L
+    private var lastFrame = 0L
+    private val lensBox = RectF()
+
+    private val gl = Glass.create()
+    private var params = GlassParams(prefs, d)
+    private var sharp: Bitmap? = null
+    private var soft: Bitmap? = null
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val blobPaints = Array(3) { Paint(Paint.ANTI_ALIAS_FLAG) }
-    private val glass = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF101014.toInt(); setShadowLayer(dp(5f), 0f, dp(2f), 0x40000000) }
+    private val frosted = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.create("sans-serif", Typeface.NORMAL) }
+    private val icons = HashMap<Int, Drawable>()
     private val vib = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private val theme get() = prefs.theme
-    private val barH get() = dp(48f)
+    private val light get() = prefs.style.light
+    private val ink get() = if (light) 0xFF15171C.toInt() else Color.WHITE
+    private val barH get() = dp(50f)
     private val keyH get() = dp(prefs.int("height", 52).toFloat())
     private val numberRow get() = prefs.bool("numbers", false)
     private val rowsCount get() = if (numberRow) 5 else 4
@@ -95,25 +114,25 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
 
     fun reload() {
         if (lang !in prefs.langs) lang = prefs.langs.first()
-        makeShaders(); requestLayout(); relayout()
+        params = GlassParams(prefs, d)
+        makeBackdrop(); requestLayout(); relayout()
     }
 
     override fun onMeasure(w: Int, h: Int) = setMeasuredDimension(MeasureSpec.getSize(w), totalHeight())
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { makeShaders(); relayout() }
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { makeBackdrop(); relayout() }
 
     private fun alpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a.coerceIn(0, 255) shl 24)
 
-    private fun makeShaders() {
-        if (width == 0) return
-        val light = Color.red(theme.text) < 128
-        blobPaints.forEachIndexed { i, p ->
-            p.shader = RadialGradient(0f, 0f, width * 0.45f, alpha(theme.blobs[i], 190), alpha(theme.blobs[i], 0), Shader.TileMode.CLAMP)
-        }
-        val a = prefs.int("glass", 30)
-        glass.shader = LinearGradient(0f, 0f, 0f, keyH,
-            alpha(theme.key, if (light) a + 140 else a + 22), alpha(theme.key, if (light) a + 90 else a - 10), Shader.TileMode.CLAMP)
-        edge.shader = LinearGradient(0f, 0f, 0f, keyH, alpha(Color.WHITE, if (light) 240 else 130), alpha(Color.WHITE, 18), Shader.TileMode.CLAMP)
-        edge.strokeWidth = dp(1f)
+    private var backdropKey = ""
+    private fun makeBackdrop() {
+        if (width == 0 || height == 0) return
+        val id = "$width/$height/${prefs.int("theme", 0)}/${prefs.int("dim", 25)}/${prefs.int("bg", 0)}"
+        if (id == backdropKey) return
+        backdropKey = id
+        val (a, b) = Backdrop.make(context, prefs.style, width, height, prefs.int("dim", 25))
+        sharp = a; soft = b
+        frosted.shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        if (Build.VERSION.SDK_INT >= 33) gl?.backdrop(a, b)
     }
 
     private fun relayout() {
@@ -170,16 +189,103 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
 
     override fun onDraw(c: Canvas) {
         val now = SystemClock.uptimeMillis()
-        val w = width.toFloat(); val h = height.toFloat()
-        c.drawColor(alpha(theme.bg, prefs.int("opacity", 88) * 255 / 100))
-        val anim = prefs.bool("animate", true)
-        val t = if (anim) now / 4200.0 else 1.0
-        blobPaints.forEachIndexed { i, p ->
-            c.save()
-            c.translate((w * (0.18 + 0.32 * i + 0.16 * sin(t + i * 2.1))).toFloat(), (h * (0.5 + 0.34 * cos(t * 0.8 + i * 1.7))).toFloat())
-            c.drawCircle(0f, 0f, w * 0.45f, p)
-            c.restore()
+        val dt = ((now - lastFrame) / 1000f).coerceIn(0.001f, 0.032f)
+        lastFrame = now
+        var busy = animateKeys(dt)
+        busy = animateLens(now, dt) || busy
+        trail.removeAll { now - it.third > 240 }
+        if (trail.isNotEmpty()) busy = true
+
+        val glass = gl
+        if (Build.VERSION.SDK_INT >= 33 && glass != null && c.isHardwareAccelerated) {
+            glass.scene(c, width, height) { drawScene(it, now) }
+            if (lensAlpha > 0.01f) {
+                stroke.color = alpha(Color.BLACK, (45 * lensAlpha).toInt()); stroke.strokeWidth = dp(3f)
+                c.drawRoundRect(lensBox, lensBox.height() / 2, lensBox.height() / 2, stroke)
+                glass.drop(c, lensBox, srcX, srcY, params, lensAlpha)
+            }
+        } else {
+            drawScene(c, now)
+            val k = lensKey
+            if (k != null && prefs.bool("popup", true)) {
+                surface(c, lensBox, lensBox.height() / 2, 0f, alpha(prefs.accent, 110))
+                label(c, shown(k), lensBox.centerX(), lensBox.centerY(), dp(30f))
+            }
         }
+        if (altTouch != null) drawAlts(c)
+        if (busy || listening) postInvalidateOnAnimation()
+    }
+
+    private fun animateKeys(dt: Float): Boolean {
+        var busy = false
+        for (k in keys) {
+            val held = touches.values.any { it.key?.code == k.code && it.mode != Mode.DONE }
+            var p = press[k.code] ?: 0f
+            val target = if (held) 1f else 0f
+            p += (target - p) * (dt * if (held) 28f else 11f).coerceAtMost(1f)
+            if (abs(target - p) < 0.01f) p = target else busy = true
+            press[k.code] = p
+        }
+        return busy
+    }
+
+    /** пружина: капля перетекает между клавишами и растягивается по скорости */
+    private fun animateLens(now: Long, dt: Float): Boolean {
+        val w = maxOf(unit * 1.45f, dp(52f)) * params.lensSize
+        val h = keyH * 1.08f * params.lensSize
+        var tx = lx; var ty = ly; var on = false
+        val moving = touches.values.lastOrNull { it.mode == Mode.SWIPE || it.mode == Mode.CURSOR }
+        val k = lensKey
+        if (moving != null && altTouch == null) {
+            val space = keys.firstOrNull { it.code == "SPACE" }
+            srcX = moving.x
+            srcY = if (moving.mode == Mode.CURSOR && space != null) space.r.centerY() else moving.y
+            tx = moving.x; ty = srcY - keyH; on = true
+        } else if (k != null && altTouch == null && prefs.bool("popup", true)) {
+            srcX = k.r.centerX(); srcY = k.r.centerY()
+            tx = srcX; ty = k.r.top - h / 2 - dp(3f); on = true
+        }
+        tx = tx.coerceIn(w / 2, maxOf(w / 2, width - w / 2))
+        ty = ty.coerceAtLeast(h / 2)
+        if (on) {
+            if (lensAlpha < 0.05f) { lx = tx; ly = ty + keyH * 0.45f; vx = 0f; vy = 0f }
+            lensSeen = now
+        }
+        val goal = if (on || now - lensSeen < 110) 1f else 0f
+        lensAlpha += (goal - lensAlpha) * (dt * if (goal > 0) 26f else 14f).coerceAtMost(1f)
+        if (lensAlpha < 0.01f && goal == 0f) { lensAlpha = 0f; return false }
+        if (!on) { tx = lx; ty = ly }
+        vx += ((tx - lx) * 620f - vx * 34f) * dt
+        vy += ((ty - ly) * 620f - vy * 34f) * dt
+        lx += vx * dt; ly += vy * dt
+        val stretch = (abs(vx) / (width * 6f)).coerceAtMost(0.34f)
+        val tall = (abs(vy) / (width * 6f)).coerceAtMost(0.22f)
+        val grow = 0.7f + 0.3f * lensAlpha
+        val sw = w * grow * (1 + stretch - tall * 0.5f)
+        val sh = h * grow * (1 + tall - stretch * 0.45f)
+        lensBox.set(lx - sw / 2, ly - sh / 2, lx + sw / 2, ly + sh / 2)
+        return abs(vx) + abs(vy) > 2f || abs(goal - lensAlpha) > 0.01f || (!on && goal > 0f)
+    }
+
+    private fun baseTint(): Int {
+        val a = (params.tint * 255).toInt()
+        return if (light) alpha(Color.WHITE, a + 90) else alpha(Color.WHITE, a)
+    }
+
+    /** стеклянная поверхность: шейдер, а на старых Android — матовая имитация */
+    private fun surface(c: Canvas, r: RectF, radius: Float, pressed: Float, tint: Int = baseTint()) {
+        val glass = gl
+        c.drawRoundRect(r, radius, radius, shadow)
+        if (Build.VERSION.SDK_INT >= 33 && glass != null && c.isHardwareAccelerated) glass.key(c, r, radius, params, tint, pressed)
+        else {
+            c.drawRoundRect(r, radius, radius, frosted)
+            fill.color = tint; c.drawRoundRect(r, radius, radius, fill)
+            stroke.color = alpha(Color.WHITE, 60); stroke.strokeWidth = dp(1f); c.drawRoundRect(r, radius, radius, stroke)
+        }
+    }
+
+    private fun drawScene(c: Canvas, now: Long) {
+        sharp?.let { c.drawBitmap(it, 0f, 0f, null) }
         drawBar(c)
         when (panel) {
             Panel.EMOJI -> drawEmoji(c)
@@ -187,88 +293,60 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
             Panel.VOICE -> drawVoice(c, now)
             Panel.KEYS -> {}
         }
-        var busy = false
-        for (k in keys) {
-            var p = press[k.code] ?: 0f
-            if (touches.values.any { it.key?.code == k.code && it.mode != Mode.DONE }) p = 1f
-            else if (p > 0f) { p = (p - 0.09f).coerceAtLeast(0f); busy = true }
-            press[k.code] = p
-            drawKey(c, k, p)
-        }
-        val ri = ripples.iterator()
-        while (ri.hasNext()) {
-            val (x, y, t0) = ri.next()
-            val f = (now - t0) / 420f
-            if (f >= 1f) { ri.remove(); continue }
-            stroke.color = alpha(prefs.accent, ((1 - f) * 120).toInt()); stroke.strokeWidth = dp(2f)
-            c.drawCircle(x, y, dp(10f) + f * dp(46f), stroke)
-            busy = true
-        }
-        trail.removeAll { now - it.third > 260 }
+        for (k in keys) drawKey(c, k, press[k.code] ?: 0f)
         for (i in 1 until trail.size) {
             val a = trail[i - 1]; val b = trail[i]
-            val life = 1f - (now - b.third) / 260f
-            stroke.color = alpha(prefs.accent, (life * 230).toInt()); stroke.strokeWidth = dp(2f) + life * dp(8f)
+            val life = (1f - (now - b.third) / 240f).coerceAtLeast(0f)
+            stroke.color = alpha(prefs.accent, (life * 220).toInt()); stroke.strokeWidth = dp(2f) + life * dp(7f)
             c.drawLine(a.first, a.second, b.first, b.second, stroke)
-            busy = true
         }
-        if (altTouch != null) drawAlts(c) else lensKey?.let { if (prefs.bool("popup", true)) drawLens(c, it, now) }
-        if (busy || listening) postInvalidateOnAnimation() else if (anim && isShown) postInvalidateDelayed(40)
     }
 
-    private fun glassRect(c: Canvas, r: RectF, radius: Float) {
-        c.save()
-        c.translate(r.left, r.top)
-        val local = RectF(0f, 0f, r.width(), r.height())
-        c.drawRoundRect(local, radius, radius, glass)
-        c.drawRoundRect(local, radius, radius, edge)
-        c.restore()
-    }
-
-    private fun label(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int = theme.text) {
+    private fun label(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int = ink) {
         text.textSize = size; text.color = color
         c.drawText(s, x, y - (text.ascent() + text.descent()) / 2, text)
     }
 
+    private fun icon(c: Canvas, res: Int, x: Float, y: Float, size: Float = 22f, color: Int = ink) {
+        val i = icons.getOrPut(res) { context.getDrawable(res)!!.mutate() }
+        val h = dp(size) / 2
+        i.setTint(color)
+        i.setBounds((x - h).toInt(), (y - h).toInt(), (x + h).toInt(), (y + h).toInt())
+        i.draw(c)
+    }
+
+    private fun shown(k: Key) = if (shift > 0 && symbols == 0) k.label.uppercase() else k.label
+
     private fun drawKey(c: Canvas, k: Key, p: Float) {
-        val radius = dp(prefs.int("radius", 13).toFloat())
+        val radius = dp(prefs.int("radius", 14).toFloat())
         c.save()
-        c.scale(1 - 0.07f * p, 1 - 0.07f * p, k.r.centerX(), k.r.centerY())
-        glassRect(c, k.r, radius)
+        val scale = 1f + 0.07f * p
+        c.scale(scale, scale, k.r.centerX(), k.r.centerY())
         val accent = k.code == "ENTER" || (k.code == "SHIFT" && shift > 0)
-        if (accent) { fill.color = alpha(prefs.accent, 205); c.drawRoundRect(k.r, radius, radius, fill) }
-        if (p > 0) { fill.color = alpha(prefs.accent, (110 * p).toInt()); c.drawRoundRect(k.r, radius, radius, fill) }
-        var s = k.label
-        var size = dp(22f)
-        if (k.code.length == 1 && shift > 0 && symbols == 0) s = s.uppercase()
-        if (k.code == "SHIFT" && shift == 2) s = "⇪"
-        if (k.code.length > 1) size = dp(if (k.code == "SPACE" || k.code == "SYM" || k.code == "AI" || k.code == "ABC") 13f else 20f)
-        label(c, s, k.r.centerX(), k.r.centerY(), size, if (k.code == "SPACE") alpha(theme.text, 150) else theme.text)
+        surface(c, k.r, radius, p, if (accent) alpha(prefs.accent, 205) else baseTint())
+        val x = k.r.centerX(); val y = k.r.centerY()
+        val on = if (accent) Color.WHITE else ink
+        when (k.code) {
+            "SHIFT" -> icon(c, when (shift) { 0 -> R.drawable.ic_shift; 1 -> R.drawable.ic_shift_fill; else -> R.drawable.ic_caps }, x, y, 23f, on)
+            "DEL" -> icon(c, R.drawable.ic_backspace, x, y, 24f)
+            "LANG" -> icon(c, R.drawable.ic_globe, x, y, 21f)
+            "ENTER" -> icon(c, when (enterLabel) {
+                "🔍" -> R.drawable.ic_search; "➤" -> R.drawable.ic_send; "→" -> R.drawable.ic_arrow_right; else -> R.drawable.ic_enter
+            }, x, y, 22f, on)
+            "SPACE" -> label(c, k.label, x, y, dp(13f), alpha(ink, 150))
+            "SYM", "ABC", "AI", "PAGE" -> label(c, if (k.code == "AI") "Улучшить" else k.label, x, y, dp(14f))
+            else -> label(c, shown(k), x, y, dp(23f))
+        }
         c.restore()
     }
 
-    private fun drawLens(c: Canvas, k: Key, now: Long) {
-        val f = ((now - lensStart) / 120f).coerceAtMost(1f)
-        val ease = 1f + 0.12f * sin(f * PI).toFloat()
-        val w = k.r.width() * (1f + 0.6f * f) * ease; val h = k.r.height() * (1f + 0.15f * f)
-        val cx = k.r.centerX().coerceIn(w / 2, width - w / 2)
-        val bottom = k.r.top - dp(4f) * f
-        val r = RectF(cx - w / 2, (bottom - h).coerceAtLeast(0f), cx + w / 2, bottom.coerceAtLeast(h))
-        fill.color = alpha(theme.bg, 235); c.drawRoundRect(r, dp(18f), dp(18f), fill)
-        fill.color = alpha(prefs.accent, 90); c.drawRoundRect(r, dp(18f), dp(18f), fill)
-        glassRect(c, r, dp(18f))
-        label(c, if (shift > 0 && symbols == 0) k.label.uppercase() else k.label, r.centerX(), r.centerY(), dp(30f))
-        if (f < 1f) postInvalidateOnAnimation()
-    }
-
     private fun drawAlts(c: Canvas) {
-        fill.color = alpha(theme.bg, 245); c.drawRoundRect(altRect, dp(16f), dp(16f), fill)
-        glassRect(c, altRect, dp(16f))
+        surface(c, altRect, altRect.height() / 2, 0f, alpha(if (light) Color.WHITE else 0xFF20222A.toInt(), 225))
         val cw = altRect.width() / alts.size
         alts.forEachIndexed { i, s ->
             val x = altRect.left + cw * i
-            if (i == altIndex) { fill.color = prefs.accent; c.drawRoundRect(x + dp(3f), altRect.top + dp(3f), x + cw - dp(3f), altRect.bottom - dp(3f), dp(12f), dp(12f), fill) }
-            label(c, if (shift > 0) s.uppercase() else s, x + cw / 2, altRect.centerY(), dp(22f))
+            if (i == altIndex) { fill.color = prefs.accent; c.drawCircle(x + cw / 2, altRect.centerY(), minOf(cw, altRect.height()) / 2 - dp(4f), fill) }
+            label(c, if (shift > 0) s.uppercase() else s, x + cw / 2, altRect.centerY(), dp(22f), if (i == altIndex) Color.WHITE else ink)
         }
     }
 
@@ -276,57 +354,51 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
 
     private fun drawBar(c: Canvas) {
         val mid = barH / 2 + dp(2f)
+        val pill = RectF(dp(6f), dp(7f), width - dp(6f), barH - dp(2f))
+        surface(c, pill, pill.height() / 2, 0f)
         when (panel) {
             Panel.EMOJI -> {
-                val tabs = listOf("🕘") + EMOJI.keys
+                val tabs = listOf(R.drawable.ic_clock, R.drawable.ic_smile, R.drawable.ic_hand, R.drawable.ic_heart,
+                    R.drawable.ic_paw, R.drawable.ic_coffee, R.drawable.ic_ball)
                 val tw = width.toFloat() / tabs.size
-                tabs.forEachIndexed { i, s ->
-                    if (i == emojiTab) { fill.color = alpha(prefs.accent, 140); c.drawCircle(tw * i + tw / 2, mid, dp(18f), fill) }
-                    label(c, s, tw * i + tw / 2, mid, dp(19f))
+                tabs.forEachIndexed { i, res ->
+                    if (i == emojiTab) { fill.color = alpha(prefs.accent, 200); c.drawCircle(tw * i + tw / 2, mid, dp(17f), fill) }
+                    icon(c, res, tw * i + tw / 2, mid, 20f, if (i == emojiTab) Color.WHITE else ink)
                 }
                 return
             }
-            Panel.CLIP -> { label(c, "Буфер обмена  •  удерживай, чтобы удалить", width / 2f, mid, dp(13f)); return }
-            Panel.VOICE -> { label(c, voiceStatus, width / 2f, mid, dp(14f)); return }
+            Panel.CLIP -> { label(c, "Буфер обмена · удерживай, чтобы удалить", width / 2f, mid, dp(13f)); return }
+            Panel.VOICE -> { label(c, voiceStatus, width / 2f, mid, dp(13f)); return }
             Panel.KEYS -> {}
         }
         val side = dp(46f)
-        val pill = RectF(dp(5f), dp(6f), width - dp(5f), barH - dp(1f))
-        glassRect(c, pill, dp(22f))
-        // микрофон
-        val mx = width - side / 2 - dp(5f)
+        val mx = width - side / 2 - dp(6f)
         fill.color = prefs.accent; c.drawCircle(mx, mid, dp(17f), fill)
-        drawMic(c, mx, mid, 1f, Color.WHITE)
-        label(c, if (showTools || suggestions.isEmpty()) "✦" else "⋯", side / 2 + dp(5f), mid, dp(18f), prefs.accent)
+        icon(c, R.drawable.ic_mic, mx, mid, 19f, Color.WHITE)
+        val tools = showTools || suggestions.isEmpty()
+        icon(c, if (showTools) R.drawable.ic_chevron_left else R.drawable.ic_grid, side / 2 + dp(6f), mid, 19f, alpha(ink, 170))
         val left = side + dp(5f); val right = width - side - dp(5f)
-        if (showTools || suggestions.isEmpty()) {
+        if (tools) {
             val ids = toolIds()
             val cw = (right - left) / ids.size
             ids.forEachIndexed { i, id ->
-                val s = when (id) { "settings" -> "⚙"; "clip" -> "📋"; "emoji" -> "☺"; "ai" -> "AI"; else -> "Aя" }
-                label(c, s, left + cw * i + cw / 2, mid, dp(if (id == "ai" || id == "fix") 15f else 20f))
+                icon(c, when (id) {
+                    "settings" -> R.drawable.ic_sliders; "clip" -> R.drawable.ic_clipboard; "emoji" -> R.drawable.ic_smile
+                    "ai" -> R.drawable.ic_sparkles; else -> R.drawable.ic_swap
+                }, left + cw * i + cw / 2, mid, 21f)
             }
         } else {
             val cw = (right - left) / 3
-            // лучший вариант — в центре
             val order = listOf(1, 0, 2)
             suggestions.take(3).forEachIndexed { i, s ->
                 val x = left + cw * order[i] + cw / 2
-                if (i == 0) { fill.color = alpha(prefs.accent, 70); c.drawRoundRect(x - cw / 2 + dp(3f), dp(10f), x + cw / 2 - dp(3f), barH - dp(5f), dp(16f), dp(16f), fill) }
+                if (i == 0) surface(c, RectF(x - cw / 2 + dp(2f), dp(11f), x + cw / 2 - dp(2f), barH - dp(6f)), dp(18f), 0f, alpha(prefs.accent, 90))
                 text.textSize = dp(16f)
-                var shown = s
-                while (shown.length > 3 && text.measureText(shown) > cw - dp(12f)) shown = shown.dropLast(2) + "…"
-                label(c, shown, x, mid, dp(16f))
+                var word = s
+                while (word.length > 3 && text.measureText(word) > cw - dp(12f)) word = word.dropLast(2) + "…"
+                label(c, word, x, mid, dp(16f))
             }
         }
-    }
-
-    private fun drawMic(c: Canvas, x: Float, y: Float, s: Float, color: Int) {
-        fill.color = color
-        c.drawRoundRect(x - dp(3.5f) * s, y - dp(9f) * s, x + dp(3.5f) * s, y + dp(2f) * s, dp(4f) * s, dp(4f) * s, fill)
-        stroke.color = color; stroke.strokeWidth = dp(1.8f) * s
-        c.drawArc(x - dp(7f) * s, y - dp(7f) * s, x + dp(7f) * s, y + dp(6f) * s, 0f, 180f, false, stroke)
-        c.drawLine(x, y + dp(6f) * s, x, y + dp(10f) * s, stroke)
     }
 
     private val gridTop get() = barH + dp(4f)
@@ -339,6 +411,7 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
         val cell = width / 8f
         maxScroll = (ceil(list.size / 8f) * cell - (gridBottom - gridTop)).coerceAtLeast(0f)
         c.save(); c.clipRect(0f, gridTop, width.toFloat(), gridBottom)
+        surface(c, RectF(dp(6f), gridTop, width - dp(6f), gridBottom - dp(2f)), dp(20f), 0f)
         list.forEachIndexed { i, e ->
             val y = gridTop + (i / 8) * cell - scroll
             if (y + cell > gridTop && y < gridBottom) label(c, e, (i % 8) * cell + cell / 2, y + cell / 2, dp(27f))
@@ -355,14 +428,15 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
         c.save(); c.clipRect(0f, gridTop, width.toFloat(), gridBottom)
         list.forEachIndexed { i, s ->
             val y = gridTop + i * rh - scroll
+            if (y + rh < gridTop || y > gridBottom) return@forEachIndexed
             val r = RectF(dp(8f), y + dp(3f), width - dp(8f), y + rh - dp(3f))
-            glassRect(c, r, dp(14f))
+            surface(c, r, dp(16f), 0f)
             val one = s.replace('\n', ' ')
-            text.textSize = dp(14f); text.textAlign = Paint.Align.LEFT; text.color = theme.text
+            text.textSize = dp(14f); text.textAlign = Paint.Align.LEFT; text.color = ink
             val n = text.breakText(one, true, r.width() - dp(64f), null)
             c.drawText(if (n < one.length) one.take(n) + "…" else one, r.left + dp(14f), r.centerY() + dp(5f), text)
             text.textAlign = Paint.Align.CENTER
-            label(c, if (s in pinned) "★" else "☆", r.right - dp(24f), r.centerY(), dp(20f), prefs.accent)
+            icon(c, if (s in pinned) R.drawable.ic_star_fill else R.drawable.ic_star, r.right - dp(24f), r.centerY(), 19f, prefs.accent)
         }
         c.restore()
     }
@@ -370,15 +444,15 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
     private fun drawVoice(c: Canvas, now: Long) {
         val cx = width / 2f; val cy = (gridTop + gridBottom) / 2 - dp(14f)
         val lvl = if (listening) voiceLevel else 0f
-        for (i in 3 downTo 1) {
+        for (i in 2 downTo 1) {
             val pulse = if (listening) sin(now / 260.0 - i).toFloat() * dp(3f) else 0f
-            fill.color = alpha(prefs.accent, 70 - i * 15)
-            c.drawCircle(cx, cy, dp(34f) + i * (dp(9f) + lvl * dp(14f)) + pulse, fill)
+            val r = dp(34f) + i * (dp(11f) + lvl * dp(14f)) + pulse
+            surface(c, RectF(cx - r, cy - r, cx + r, cy + r), r, lvl * 0.5f)
         }
-        fill.color = if (listening) prefs.accent else alpha(prefs.accent, 140)
-        c.drawCircle(cx, cy, dp(34f), fill)
-        drawMic(c, cx, cy, 2f, Color.WHITE)
-        label(c, voiceText.takeLast(46), cx, gridBottom - dp(14f), dp(15f))
+        val r = dp(34f)
+        surface(c, RectF(cx - r, cy - r, cx + r, cy + r), r, lvl, alpha(prefs.accent, if (listening) 220 else 150))
+        icon(c, R.drawable.ic_mic, cx, cy, 30f, Color.WHITE)
+        label(c, voiceText.takeLast(46), cx, gridBottom - dp(12f), dp(15f))
     }
 
     // ---------- касания ----------
@@ -435,7 +509,6 @@ class KeyboardView(context: Context, private val prefs: Prefs, private val host:
         touches[id] = t
         if (k != null) {
             feedback(k.code)
-            if (prefs.bool("ripple", true)) ripples += Triple(x, y, SystemClock.uptimeMillis())
             if (k.code.length == 1) { lensKey = k; lensStart = SystemClock.uptimeMillis() }
             if (k.code == "DEL") {
                 host.onDelete(false)
