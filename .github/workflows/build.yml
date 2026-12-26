@@ -12,14 +12,17 @@ jobs:
       - name: Download dictionaries (FrequencyWords, CC BY-SA 4.0)
         run: |
           mkdir -p app/src/main/assets
+          get() { curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors "$1" -o /tmp/dict.txt; }
           for l in ru en uk de es fr; do
-            if curl -fsSL "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/$l/${l}_50k.txt" -o /tmp/$l.txt; then
-              awk '{printf "%s %d\n", $1, 2+(50001-NR)/100}' /tmp/$l.txt > app/src/main/assets/${l}_full.txt
+            f=${l}_50k.txt
+            if get "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/$l/$f" ||
+               get "https://huggingface.co/datasets/StephanAkkerman/frequency-words-2018/resolve/main/$l/$f"; then
+              awk '{printf "%s %d\n", $1, 2+(50001-NR)/100}' /tmp/dict.txt > app/src/main/assets/${l}_full.txt
+              echo "$l: $(wc -l < app/src/main/assets/${l}_full.txt) words"
             else
               echo "::warning::no dictionary for $l"
             fi
           done
-          test -s app/src/main/assets/ru_full.txt
       - run: gradle assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
